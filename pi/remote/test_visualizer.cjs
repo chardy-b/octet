@@ -232,5 +232,16 @@ const frame = data=>feeds.at(-1).onmessage({data:JSON.stringify(data)});
   assert.equal(run('feed'),null);
   run("setTheme('water')");
   assert.ok(scheduled>offFrames,'Explicit selection resumes rendering');
+  // Frame cap: frames closer than the 30 fps interval are skipped but stay scheduled.
+  assert.equal(run('MAX_RENDER_FPS'),30);
+  run('draw(5000)');assert.equal(run('previousTime'),5000);
+  const capped=scheduled;run('draw(5016)');
+  assert.equal(run('previousTime'),5000,'A 60 Hz vsync between capped frames does not render');
+  assert.equal(scheduled,capped+1,'A skipped frame keeps the loop alive');
+  run('draw(5033)');assert.equal(run('previousTime'),5033,'The next 30 fps slot renders');
+  document.hidden=true;const hiddenFrames=scheduled;run('draw(5100)');
+  assert.equal(scheduled,hiddenFrames,'A hidden page stops scheduling frames');
+  assert.equal(run('previousTime'),5033);
+  document.hidden=false;
   console.log('Visualizer checks passed: Off lifecycle, geometry, audio, fullscreen, themes, palette and persistence.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

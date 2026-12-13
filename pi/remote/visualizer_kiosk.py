@@ -1,6 +1,7 @@
-"""Run Chromium only for selected artwork, and recover an unresponsive page."""
+"""Run Chromium only for selected artwork on a connected HDMI display, and recover an unresponsive page."""
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -8,6 +9,40 @@ import time
 from urllib.error import URLError
 from urllib.request import urlopen
 from visualizer_state import THEMES
+
+# Without a connected screen Chromium still renders every frame; on the Pi 5 that
+# kept a renderer at 100% CPU for days and throttled the audio system.
+HDMI_POLL_SECONDS = 5
+DRM_ROOT = '/sys/class/drm'
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+class HdmiMonitor:
+    """Report whether any HDMI connector is connected; unreadable means disconnected."""
+
+    def __init__(self, root=None):
+        self.root = Path(root or os.environ.get('OCTET_DRM_ROOT') or DRM_ROOT)
+        self.reported = set()
+
+    def _once(self, key, message):
+        if key not in self.reported:
+            self.reported.add(key)
+            log(message)
+
+    def connected(self):
+        statuses = sorted(self.root.glob('card*-HDMI-A-*/status'))
+        if not statuses:
+            self._once('missing', f'No HDMI connectors under {self.root}; treating the display as disconnected.')
+        for status in statuses:
+            try:
+                if status.read_text().strip() == 'connected':
+                    return True
+            except OSError as error:
+                self._once(str(status), f'Cannot read {status} ({error}); treating it as disconnected.')
+        return False
 
 
 class DisplayHealth:
@@ -60,11 +95,24 @@ def stop_browser(browser):
             browser.wait()
 
 
-def supervise(url, command):
+def supervise(url, command, hdmi=None):
     browser = None
     health = DisplayHealth()
+    hdmi = hdmi or HdmiMonitor()
+    screen = None
     try:
         while True:
+            connected = hdmi.connected()
+            if connected != screen:
+                screen = connected
+                log('HDMI display connected.' if connected else 'No HDMI display connected; visualizer browser paused.')
+            if not connected:
+                if browser is not None:
+                    stop_browser(browser)
+                    browser = None
+                    health = DisplayHealth()
+                time.sleep(HDMI_POLL_SECONDS)
+                continue
             state = display_status(url)
             if state is not None:
                 enabled, online = state
@@ -79,8 +127,7 @@ def supervise(url, command):
                 if browser.poll() is not None:
                     return browser.returncode
                 if health.failed(state[1] if state is not None else None, time.monotonic()):
-                    print('HDMI page heartbeat stopped; restarting the visualizer browser.',
-                          file=sys.stderr, flush=True)
+                    log('HDMI page heartbeat stopped; restarting the visualizer browser.')
                     return 1  # systemd also reaps Chromium's remaining children.
             # No settings connection at startup means no browser launch.
             time.sleep(2)

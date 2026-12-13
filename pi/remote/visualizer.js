@@ -550,8 +550,13 @@ function measurePerformance(now){
   perfStart=now;perfIntervals=[];perfFrames=0;
 }
 
+// A modest cap keeps the Pi's software-rasterized 4K canvas from saturating a CPU
+// core. Slack keeps 60/120 Hz displays on every second/fourth vsync despite jitter.
+const MAX_RENDER_FPS = 30;
+const MIN_FRAME_MS = 1000 / MAX_RENDER_FPS * .9;
 function draw(now) {
-  if(activeTheme==='off')return;
+  if(activeTheme==='off'||document.hidden)return;
+  if(previousTime&&now-previousTime<MIN_FRAME_MS){animation=requestAnimationFrame(draw);return;}
   measurePerformance(now);
   const elapsed = Math.max(0, (now - (previousTime || now)) / 1000);
   const dt = Math.min(elapsed, 0.1);
