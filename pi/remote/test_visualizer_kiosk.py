@@ -1,6 +1,8 @@
 import subprocess
 import signal
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import visualizer_kiosk as kiosk
@@ -11,6 +13,13 @@ class KioskRecovery(unittest.TestCase):
         group_signal = patch.object(kiosk.os, 'killpg', create=True)
         self.group_signal = group_signal.start()
         self.addCleanup(group_signal.stop)
+        # Existing supervision tests assume a connected screen; HdmiGate covers the gate.
+        monitor = patch.object(kiosk, 'HdmiMonitor')
+        monitor.start().return_value.connected.return_value = True
+        self.addCleanup(monitor.stop)
+        logging = patch.object(kiosk, 'log')
+        logging.start()
+        self.addCleanup(logging.stop)
 
     def test_cold_start_has_time_to_load_then_crashed_page_recovers(self):
         health = kiosk.DisplayHealth()
@@ -101,6 +110,54 @@ class KioskRecovery(unittest.TestCase):
         self.assertEqual(opening.call_count, 2)
         opening.assert_called_with(['chromium'], start_new_session=True)
         self.assertEqual([call.args[0] for call in stopping.call_args_list], [first, second])
+
+
+class HdmiGate(unittest.TestCase):
+    def connector(self, root, name, status):
+        path = Path(root) / name
+        path.mkdir()
+        if status is not None:
+            (path / 'status').write_text(status + '\n')
+
+    def test_any_connected_hdmi_connector_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.connector(root, 'card1-HDMI-A-1', 'disconnected')
+            self.connector(root, 'card1-HDMI-A-2', 'disconnected')
+            self.connector(root, 'card1-Writeback-1', 'connected')  # Not a screen.
+            monitor = kiosk.HdmiMonitor(root)
+            self.assertFalse(monitor.connected())
+            (Path(root) / 'card1-HDMI-A-2' / 'status').write_text('connected\n')
+            self.assertTrue(monitor.connected())
+
+    def test_missing_or_unreadable_status_is_disconnected_and_logged_once(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(kiosk, 'log') as logging:
+            monitor = kiosk.HdmiMonitor(root)
+            self.assertFalse(monitor.connected())
+            self.assertFalse(monitor.connected())
+            self.assertEqual(logging.call_count, 1)
+            self.connector(root, 'card1-HDMI-A-1', None)
+            (Path(root) / 'card1-HDMI-A-1' / 'status').mkdir()  # read_text raises OSError.
+            self.assertFalse(monitor.connected())
+            self.assertFalse(monitor.connected())
+            self.assertEqual(logging.call_count, 2)
+
+    def test_browser_runs_only_while_a_screen_is_connected(self):
+        first, second = MagicMock(), MagicMock()
+        first.poll.return_value = second.poll.return_value = None
+        hdmi = MagicMock()
+        hdmi.connected.side_effect = [False, True, True, False, False, True]
+        with patch.object(kiosk.subprocess, 'Popen', side_effect=[first, second]) as opening, \
+                patch.object(kiosk, 'stop_browser') as stopping, \
+                patch.object(kiosk, 'log'), \
+                patch.object(kiosk, 'display_status', return_value=(True, True)) as status, \
+                patch.object(kiosk.time, 'sleep', side_effect=[None]*5 + [SystemExit(0)]) as sleeping:
+            with self.assertRaises(SystemExit):
+                kiosk.supervise('http://localhost/settings', ['chromium'], hdmi)
+        self.assertEqual(opening.call_count, 2)
+        self.assertEqual([call.args[0] for call in stopping.call_args_list], [first, second])
+        self.assertEqual(status.call_count, 3)  # Settings are not polled without a screen.
+        self.assertEqual([call.args[0] for call in sleeping.call_args_list],
+                         [kiosk.HDMI_POLL_SECONDS, 2, 2, kiosk.HDMI_POLL_SECONDS, kiosk.HDMI_POLL_SECONDS, 2])
 
 
 if __name__ == '__main__':

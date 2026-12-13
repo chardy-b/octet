@@ -99,7 +99,11 @@ a browser failure. A supervisor also watches the HDMI page heartbeat: if a
 crashed or unresponsive page stops reporting for 30 seconds, it restarts the
 kiosk even when Chromium itself remains running. Initial loading gets 60 seconds;
 web-service outages do not trigger browser restarts. Plug the projector/display
-into either active HDMI output.
+into either active HDMI output. Chromium runs only while at least one
+`/sys/class/drm/card*-HDMI-A-*/status` reads `connected`: unplugging every
+display stops the browser, and the supervisor checks every 5 seconds and
+relaunches it when a display returns. The artwork renders at most 30 fps
+(`MAX_RENDER_FPS` in `visualizer.js`) and stops while the page is hidden.
 The kiosk uses software rasterization for Canvas 2D to avoid V3D diagonal seams
 in the 4K gradients. WebGL remains enabled for the video/geometric themes.
 
